@@ -15,7 +15,7 @@
 | 网关 apiKey | 运行时从桌面端 `app.asar` 读常量 | 桌面端不在了 → 用户显式配置 / 环境变量 |
 | 平台 | macOS、Windows | macOS、Windows、Linux |
 
-不变：签名算法、5 个模型目录、guard 限速、思考档位削档、portal 积分。
+不变：签名算法、guard 限速、思考档位削档、portal 积分；模型目录改为从网页接口动态获取。
 
 ---
 
@@ -169,7 +169,7 @@ Body: 空
 
 上游风控对自动化探测非常敏感，命中后返回 `40109 current user is banned`。实测会触发的行为模式：
 
-- 5 个模型 × 图片 data URL 逐个试
+- 批量模型 × 图片 data URL 逐个试
 - 50–600KB 填充体测请求上限
 - 10 / 100 / 265 个合成工具名
 - 每次启动发一次真实请求自检
@@ -204,7 +204,7 @@ Body: 空
 | `402` / `4029` | 积分不足 | 签到 / 换低倍率模型 |
 | `429` / `4290` | 限流 | 等待 |
 | `413` | 请求体过大 | 减工具 / 附件（不是账号问题） |
-| `1210` | 内容类型不支持（如图片） | 换 `chat-pro` / `chat-flash` |
+| `1210` | 内容类型不支持（如图片） | 换接口标记支持图片的模型 |
 
 `40104` = 签名不对（token 是好的）；`40108` = 身份坏（token 过期/无效）。处置完全不同。
 
@@ -212,20 +212,26 @@ Body: 空
 
 ## 七、模型目录
 
-来自桌面端 `provider.NewApi.models`（客户端真正在用的那份）：
+模型目录的权威来源是网页端只读接口：
 
-| modelID | 名称 | context | output | 图片 | 倍率 |
-|---|---|---|---|---|---|
-| `chat-pro` | 智能 | 400000 | 65536 | ✅ 实测 | x0.6 |
-| `chat-flagship` | 旗舰 | 400000 | 65536 | ❌ 1210 | x1.0 |
-| `chat-flash` | 极速 | 400000 | 65536 | ✅ 实测 | x0.2 |
-| `chat-lite` | 轻量 | 100000 | **16384** | ❌ 200 但答非所问 | x0.5 |
-| `chat-nano` | 轻速 | 100000 | **16384** | ❌ not a multimodal model | x0.1 |
+```text
+GET https://agent.teleai.com.cn/superCowork/sapi/api/v1/model-options?language=zh-CN
+```
 
-图片能力是实测结论（同一张「蓝色三角形 + 文字 42」逐个试），不是上游目录的声明。
+鉴权用 `X-Token` + Cookie 里的 `operationToken`，并带新的秒级 `X-Timestamp`、`X-Nonce`
+和 `X-SuperAgent-Device-Id`；它不是聊天网关的两步 HMAC，不需要 `Authorization`。
+
+响应 `data.models[]` 提供 `model`、`display_name`、`category`、`description`、
+`context_limit`（`context` / `input` / `output`，预置模型可能为 `null`）、
+`capabilities.input.image` 和 `points_multiplier` 等字段。插件在 `provider.models` 里完全按该接口
+构造模型清单，不再合并或兜底本地静态模型；未登录或接口失败时返回空目录。
+
+当前接口实测包含 `chat-pro`、`chat-flagship`、`chat-flash`、`xing4.1-preview`、
+`qwen4-max`、`kimi-k3.1-pro-a` 和 `deepseek-v4.1-flash-1214`。
+其中 DeepSeek 当前返回 1M 上下文、65536 输出、支持图片、倍率 x0.4。
 
 **未知 model id 会静默回落**：请求目录外任意字符串，上游不报错而是返回另一个厂商模型的回答。
-所以插件在本地对目录外 id 直接 404，不把这种请求放到上游。
+所以插件会在本地核对 `model-options` 目录，对目录外 id 直接 404，不把这种请求放到上游。
 
 ### 思考档位
 

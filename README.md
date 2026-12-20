@@ -2,7 +2,7 @@
 
 # magpie-teleagent-login
 
-**把 TeleAgent（天翼 AI 星辰超级智能体）的 5 个模型接进 magpie / OpenCode。**
+**把 TeleAgent（天翼 AI 星辰超级智能体）的网页模型目录接进 magpie / OpenCode。**
 插件自己完成登录，**不装桌面客户端**，**不申请 API Key**。
 
 `MIT` · `Node ≥ 20` · `macOS / Windows / Linux`
@@ -30,17 +30,18 @@
 
 ## 模型
 
-| modelID | 显示名 | 上下文 | 输出上限 | 图片 | 积分倍率 |
-|---|---|---|---|---|---|
-| `teleagent/chat-pro` | 智能 · x0.6 | 400K | 65536 | ✅ | x0.6 |
-| `teleagent/chat-flagship` | 旗舰 · x1.0 | 400K | 65536 | ❌ | x1.0 |
-| `teleagent/chat-flash` | 极速 · x0.2 | 400K | 65536 | ✅ | x0.2 |
-| `teleagent/chat-lite` | 轻量 · x0.5 | 100K | 16384 | ❌ | x0.5 |
-| `teleagent/chat-nano` | 轻速 · x0.1 | 100K | 16384 | ❌ | x0.1 |
+登录后插件调用网页端模型目录：
 
-倍率是**积分消耗倍率**，不是折扣。图片能力是实测结论，不是上游目录的声明：
-`chat-nano` 直接报 `is not a multimodal model`，`chat-flagship` 报 `1210`，`chat-lite` 给 200 但答非所问。
-要发图请用 `chat-pro` / `chat-flash`。
+```text
+GET https://agent.teleai.com.cn/superCowork/sapi/api/v1/model-options?language=zh-CN
+```
+
+模型列表、显示名、上下文/输出上限、图片能力、积分倍率全部以接口返回为准，插件不再内置静态模型清单；
+未登录或接口不可用时模型列表为空。当前接口返回示例包含 `chat-pro`、`chat-flagship`、`chat-flash`、
+`xing4.1-preview`、`qwen4-max`、`kimi-k3.1-pro-a`、`deepseek-v4.1-flash-1214`，具体以登录后的下拉列表为准。
+
+`deepseek-v4.1-flash-1214` 当前接口返回 1M 上下文、65536 输出、支持图片、积分倍率 x0.4。
+倍率来自接口的 `points_multiplier`，是**积分消耗倍率**，不是折扣。
 
 思考档位：上游只认 `low` / `high` / `max`，并且**拒绝任何「关闭思考」的写法**。插件会在转发前削档
 （`minimal→low`，`medium`/`xhigh→high`，`off`/`none`/`thinking` 之类直接删字段），不改其它字段。
@@ -79,6 +80,13 @@ magpie plugin login teleagent
 
 会给出三个选项，任选其一即可，都不需要桌面客户端。
 
+**三种方式的第一步都会先选择网络：**
+
+- **直连**：插件的请求显式绕过 Magpie 配置的代理，直接访问 `agent.teleai.com.cn`；浏览器登录也会用 `--no-proxy-server` 启动。
+- **走代理**：插件请求沿用 Magpie 为该供应商/账号配置的代理（没有则使用全局代理）；浏览器登录窗口沿用系统代理。
+
+网络选择按账号保存；之后该账号的模型目录、聊天请求、积分/签到和续期都按这个选择走。
+
 ### 1. 浏览器登录（推荐）
 
 插件起一个**临时 profile** 的 Chrome / Edge / Brave（用完即删，不碰你日常浏览器配置），
@@ -98,7 +106,7 @@ export TELEAGENT_CHROME_PATH=/path/to/chrome
 1. 浏览器登录 <https://agent.teleai.com.cn>
 2. F12 → Application → Cookies → `agent.teleai.com.cn`
 3. 复制 `operationToken`（或 `x-token`）的值
-4. `magpie plugin login teleagent` → 选「手动粘贴 token」→ 粘贴
+4. `magpie plugin login teleagent` → 选「手动粘贴 token」→ 先选直连/代理 → 粘贴
 
 > **聊天要的是 SSO token，不是门户 token。** 两者都是 JWT，长得一样但不是一个东西：
 > 把 JWT 中间那段 base64 解开，带 `"tokenType":"uc_auth_token_ty"` 的才是聊天网关认的那份；
@@ -108,7 +116,7 @@ export TELEAGENT_CHROME_PATH=/path/to/chrome
 
 ### 3. 补门户 cookie（只修积分）
 
-已有可用 token、只是积分读不到时选这个：它只补门户凭据，不动聊天 token。
+已有可用 token、只是积分读不到时选这个：先选直连/代理，再粘贴门户凭据；它只补门户凭据，不动聊天 token。
 
 ### 怎么确认登录成功
 
@@ -211,10 +219,10 @@ magpie provider test teleagent  # 3. 链路通不通（一次真实请求，花�
 | `40109` 账号封禁 | 模型通道被封（积分仍可读） | 停手 |
 | `402` / `4029` | 积分不足 | 签到领积分，或换低倍率模型 |
 | `429` / `4290` | 限流 | 等一会儿；持续出现就别循环发 |
-| `1210` | 给不支持的模型发了图片 | 换 `chat-pro` / `chat-flash` |
+| `1210` | 给不支持的模型发了图片 | 以接口 `capabilities.input.image` 为准，换支持图片的模型 |
 | `413` | 请求体过大 | 减工具 / 附件，不是账号问题 |
 | `400`「不支持关闭思考」 | 宿主写了 `reasoning_effort: off` 之类 | 0.1.0 起插件自动削档，升级即可 |
-| `404`「没有模型 X」 | agent 传了目录外的 id | 只有 5 个合法 id，插件本地拦下 |
+| `404`「没有模型 X」 | agent 传了 `model-options` 目录外的 id | 插件先查目录，再在本地拦下 |
 | 积分「不可用」但模型正常 | 没有门户 cookie | 用「浏览器登录」重登一次 |
 | 「未找到 Chrome/Edge/Brave」 | 本机没有 Chromium 系浏览器 | 设 `TELEAGENT_CHROME_PATH` 或改手动 token |
 | 「浏览器登录超时」 | 5 分钟内没检测到登录 cookie | 重试，确认最终停在 `agent.teleai.com.cn` |
@@ -235,7 +243,7 @@ magpie provider test teleagent  # 3. 链路通不通（一次真实请求，花�
 
 ## DeepSeek Harness 里报「context compaction failed」
 
-`chat-nano`（100K）和 `chat-lite`（100K）在 DSH 里可能切不过去：
+如果网页目录返回 100K 窗口的模型（例如旧目录里的 `chat-nano` / `chat-lite`），在 DSH 里可能切不过去：
 
 ```
 Cannot switch to magpie/teleagent/chat-nano: context compaction failed:
@@ -250,8 +258,8 @@ compaction still above threshold after 2 compaction attempts
 threshold = min(contextWindow * 0.8, contextWindow - 本次请求 maxTokens - headroomTokens)
 ```
 
-100000 − 16384 − 65536 = **18080**。只有 100K 窗口的模型被这个默认值挤到几乎没有可用空间，
-换模型时的自检压缩必然失败。400K 的那三个模型不会（400000 − 65536 − 65536 = 268928）。
+100000 − 16384 − 65536 = **18080**。100K 窗口的模型会被这个默认值挤到几乎没有可用空间，
+换模型时的自检压缩必然失败；400K 及以上的大窗口模型不会（400000 − 65536 − 65536 = 268928）。
 
 在 DSH 的个人补丁层（`~/.dsh/profiles/<profile>/cordis.patch.yml`）末尾加一段，给小窗口模型
 单独放宽：
@@ -286,25 +294,26 @@ threshold = min(contextWindow * 0.8, contextWindow - 本次请求 maxTokens - he
 - **登录必须过一次浏览器**：不存在纯 API 的手机号 + 短信换 JWT 的公开端点
 - 网关 apiKey 要自己填一次（桌面端内置常量）
 - 设备指纹是派生的，与官方客户端真实设备标识不同，风控可能更敏感
-- 只有 `chat-pro` / `chat-flash` 支持图片
+- 图片能力以接口 `capabilities.input.image` 为准
 - 积分依赖门户 cookie；手动 token 方式可能没有
 
 ## 开发
 
 ```bash
-bun test test/     # 79 个用例，全离线
+bun test test/     # 95 个用例，全离线
 ```
 
 测试红线：不发真实网络请求、不启动真实浏览器、不读真实凭据、不打印 token。
 网络调用均可注入（`fetchImpl`），凭据库用临时目录，token 全是运行时合成的假 JWT。
 
-改代码后的最小自检：签名 → 单测；模型元数据 → 单测对齐 `limit` / `modalities` / `rate`；
+改代码后的最小自检：签名 → 单测；模型目录 → 单测对齐接口字段与 `limit` / `modalities` / `rate`；
 portal → 单测（注入 `fetchImpl`）；入口 hooks → `magpie plugin --json`。
 
 ## 致谢
 
-签名算法与模型目录来自 [opencode-teleagent-auth](https://github.com/anbulang/opencode-teleagent-auth)
-（MIT, anbulang）对上游协议的逆向工作。本插件把「凭据来源」从读桌面端磁盘换成了插件自己登录。
+签名算法来自 [opencode-teleagent-auth](https://github.com/anbulang/opencode-teleagent-auth)
+（MIT, anbulang）对上游协议的逆向工作；模型目录改为从网页端 `model-options` 动态获取。
+本插件把「凭据来源」从读桌面端磁盘换成了插件自己登录。
 
 非官方项目，与 TeleAgent / 天翼无关。
 

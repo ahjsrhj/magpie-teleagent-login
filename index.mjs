@@ -12,8 +12,8 @@
  * 换到 JWT + 设备指纹后存进插件自己的凭据库（lib/credential.mjs），每次请求现读现签。
  *
  * 做的事：
- *   1. config 钩子声明供应商 teleagent 与 5 个模型；
- *   2. auth.methods 提供两条免客户端登录路径；
+ *   1. config 钩子声明供应商 teleagent，provider.models 完全以网页模型目录为准；
+ *   2. auth.methods 提供浏览器 / 手动 token / 补门户三种路径，首步选择直连或代理；
  *   3. auth.loader 为每个账号造一个 fetch：现读凭据、现签 ts/nonce、过 guard；
  *   4. auth.usage 报积分余额与套餐（magpie quota）；
  *   5. auth.checkin 按下每日签到（幂等）；
@@ -24,13 +24,15 @@
  * 10 分钟，并且不做任何启动自检式聊天请求。见 docs/PROTOCOL.md。
  */
 import {
-  buildModels, MODELS, TELEAI_BASE_URL, TELEAI_ORIGIN, DEFAULT_APP_VERSION,
+  TELEAI_BASE_URL, TELEAI_ORIGIN, DEFAULT_APP_VERSION,
 } from './lib/models.mjs'
 import {
   diagnoseCredential, listAccounts, saveAccount, storePaths, CredentialState,
   readAccount, parseClaims, updatePortal,
 } from './lib/credential.mjs'
 import { createSignedFetch } from './lib/sign.mjs'
+import { createModelCatalogClient, catalogModelsToMagpie } from './lib/catalog.mjs'
+import { networkPrompt, normalizeNetwork, withNetwork } from './lib/network.mjs'
 import { normalizeUpstreamBody } from './lib/effort.mjs'
 import { createGuard } from './lib/guard.mjs'
 import { resolveApiKey } from './lib/apikey.mjs'
@@ -60,6 +62,7 @@ function successOf(saved) {
       email: saved.account.accountName ?? undefined,
       accountName: saved.account.accountName ?? null,
       scope: saved.key,
+      network: saved.account.network ?? 'proxy',
       expiresAt: saved.account.expiresAt ?? null,
     },
   }
@@ -84,6 +87,42 @@ export default async function TeleAgentLoginPlugin(input = {}) {
     const created = createGuard({ onIdle: () => say(`空闲：${scope}`) })
     guards.set(scope, created)
     return created
+  }
+
+  const catalog = createModelCatalogClient()
+
+  function scopeFor(auth) {
+    const key = keyOf(auth)
+    if (key) return key
+    const current = readAccount()
+    return current.ok ? current.key : ''
+  }
+
+  function networkFor(scope, auth) {
+    const account = readAccount(scope)
+    if (account?.network !== undefined) return normalizeNetwork(account.network)
+    if (auth?.metadata && auth.metadata.network !== undefined) {
+      return normalizeNetwork(auth.metadata.network)
+    }
+    return 'proxy'
+  }
+
+  function catalogAuthFor(scope) {
+    const diagnosis = diagnoseCredential(scope)
+    if (!diagnosis.ok) return null
+    const portal = safePortalAuth(scope)
+    if (!portal?.operationToken) return null
+    return {
+      operationToken: portal.operationToken,
+      operToken: portal.operToken ?? '',
+      userId: portal.userId ?? '',
+      jar: portal.jar ?? {},
+      deviceId: diagnosis.deviceId ?? '',
+    }
+  }
+
+  function availableModelIds(scope) {
+    return [...catalog.knownIds(scope)]
   }
 
   /** 读当前账号的可用凭据。每次请求都读一遍，过期/重登即时生效。 */
@@ -114,7 +153,7 @@ export default async function TeleAgentLoginPlugin(input = {}) {
         name: 'TeleAgent',
         npm: '@ai-sdk/openai-compatible',
         api: TELEAI_BASE_URL,
-        models: buildModels(),
+        models: {},
       }
       cfg.provider[PROVIDER].options ??= {}
     },
@@ -130,14 +169,22 @@ export default async function TeleAgentLoginPlugin(input = {}) {
           id: 'browser',
           keyless: true,
           label: '浏览器登录（自动获取，推荐）',
-          placeholder: '弹出浏览器登录天翼账号，自动回取',
-          get prompts() { return [] },
+          get prompts() { return [networkPrompt()] },
           /** 内置浏览器登录：无需装桌面端，也无需手动复制。 */
-          async authorize() {
-            const result = await startBrowserLogin({ log: (m) => log('info', m) })
+          async authorize(inputs) {
+            const current = readAccount()
+            const network = inputs?.network === undefined
+              ? normalizeNetwork(current?.network)
+              : normalizeNetwork(inputs.network)
+            const result = await startBrowserLogin({ log: (m) => log('info', m), network })
             if (!result.ok) return { type: 'failed', error: result.error }
             // operationToken 同时是门户 cookie，一并保存 → 积分/签到开箱可用
-            const saved = saveAccount({ token: result.token, portal: result.portal })
+            const saved = saveAccount({
+              token: result.token,
+              portal: result.portal,
+              network,
+            })
+            catalog.clear()
             return successOf(saved)
           },
         },
@@ -146,16 +193,20 @@ export default async function TeleAgentLoginPlugin(input = {}) {
           id: 'token',
           keyless: false,
           label: '手动粘贴 token（零依赖兜底）',
-          placeholder: 'x-token / operationToken',
           get prompts() {
-            return [{
-              type: 'text',
-              key: 'token',
-              message: '粘贴 token：浏览器登录 agent.teleai.com.cn 后，F12 → Application → Cookies 里的 x-token（或 operationToken）',
-            }]
+            return [
+              networkPrompt(),
+              {
+                type: 'password',
+                key: 'token',
+                message: '粘贴 token：浏览器登录 agent.teleai.com.cn 后，F12 → Application → Cookies 里的 x-token（或 operationToken）',
+                placeholder: 'x-token / operationToken',
+              },
+            ]
           },
           async authorize(inputs) {
             const raw = typeof inputs?.token === 'string' ? inputs.token.trim() : ''
+            const network = inputs?.network === undefined ? undefined : normalizeNetwork(inputs.network)
             const login = loginWithManualToken(raw)
             if (!login.ok) return { type: 'failed', error: login.error }
             // 同一个账号重贴一次 token 时，把已存的门户凭据带上，别把积分弄丢
@@ -165,7 +216,12 @@ export default async function TeleAgentLoginPlugin(input = {}) {
               const prev = readAccount(claims.accountId ?? claims.userId)
               if (prev.ok && prev.portal) portal = prev.portal
             } catch { /* 非 JWT：不继承门户凭据 */ }
-            const saved = saveAccount({ token: login.token, portal })
+            const saved = saveAccount({
+              token: login.token,
+              portal,
+              ...(network ? { network } : {}),
+            })
+            catalog.clear()
             return successOf(saved)
           },
         },
@@ -174,14 +230,17 @@ export default async function TeleAgentLoginPlugin(input = {}) {
           id: 'portal',
           keyless: false,
           label: '补门户 cookie（只修积分/签到，不动聊天凭据）',
-          placeholder: '粘贴 agent.teleai.com.cn 的 operationToken',
           get prompts() {
-            return [{
-              type: 'text',
-              key: 'cookie',
-              message: '粘贴门户 token：浏览器打开 https://agent.teleai.com.cn/teleagent 并登录，'
-                + 'F12 → Application → Cookies → 选 agent.teleai.com.cn → 复制 operationToken 的值',
-            }]
+            return [
+              networkPrompt(),
+              {
+                type: 'password',
+                key: 'cookie',
+                message: '粘贴门户 token：浏览器打开 https://agent.teleai.com.cn/teleagent 并登录，'
+                  + 'F12 → Application → Cookies → 选 agent.teleai.com.cn → 复制 operationToken 的值',
+                placeholder: 'operationToken',
+              },
+            ]
           },
           /**
            * 门户（积分/签到）和聊天网关是两套凭据：门户只认 agent.teleai.com.cn 子域那份
@@ -190,6 +249,7 @@ export default async function TeleAgentLoginPlugin(input = {}) {
            */
           async authorize(inputs) {
             const cookie = typeof inputs?.cookie === 'string' ? inputs.cookie.trim() : ''
+            const network = inputs?.network === undefined ? undefined : normalizeNetwork(inputs.network)
             if (!cookie) return { type: 'failed', error: '请粘贴 operationToken 的值' }
             const current = readAccount()
             if (!current.ok) {
@@ -203,8 +263,9 @@ export default async function TeleAgentLoginPlugin(input = {}) {
               operToken: cookie,
               userId,
               jar: current.portal?.jar ?? {},
-            }, current.key)
+            }, current.key, undefined, network === undefined ? {} : { network })
             if (!saved.ok) return { type: 'failed', error: saved.error }
+            catalog.clear()
             return successOf(saved)
           },
         },
@@ -213,7 +274,7 @@ export default async function TeleAgentLoginPlugin(input = {}) {
       /** 每个账号的请求：现签 + 现读凭据 */
       async loader(getAuth) {
         const auth = await getAuth()
-        const scope = keyOf(auth)
+        const scope = scopeFor(auth)
         let cachedKey = ''
         let cachedSource = ''
         return {
@@ -221,15 +282,30 @@ export default async function TeleAgentLoginPlugin(input = {}) {
           // magpie 会按 openai-compatible 规则加 Authorization；签名 fetch 里会替换成网关 apiKey
           apiKey: `teleagent:${scope || 'default'}`,
           async fetch(fetchInput, init) {
-            // 目录外的模型 id 直接 404（上游对未知 id 会静默回落），在读凭据之前就拦下
+            const network = networkFor(scope, auth)
+            // 目录外的模型 id 直接 404（上游对未知 id 会静默回落），先核对 model-options 目录
             const asked = modelOfBody(init?.body)
-            if (asked && !MODELS.some((m) => m.id === asked)) {
-              return new Response(JSON.stringify({
-                error: {
-                  message: `TeleAgent 没有模型 ${asked}（可用：${MODELS.map((m) => m.id).join(' / ')}）`,
-                  type: 'invalid_request_error',
-                },
-              }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+            if (asked) {
+              let known = catalog.knownIds(scope).has(asked)
+              let checked = known
+              if (!known) {
+                const catalogAuth = catalogAuthFor(scope)
+                if (catalogAuth) {
+                  await catalog.get(catalogAuth, { scope, fetchImpl: withNetwork(network) })
+                  known = catalog.knownIds(scope).has(asked)
+                  checked = true
+                }
+              }
+              if (checked && !known) {
+                const available = availableModelIds(scope)
+                const detail = available.length > 0 ? available.join(' / ') : '目录暂不可用'
+                return new Response(JSON.stringify({
+                  error: {
+                    message: `TeleAgent 没有模型 ${asked}（可用：${detail}）`,
+                    type: 'invalid_request_error',
+                  },
+                }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+              }
             }
             // 思考档位削成上游认的 low/high/max（这是所有请求的必经关口）
             const effort = normalizeUpstreamBody(init?.body)
@@ -255,6 +331,7 @@ export default async function TeleAgentLoginPlugin(input = {}) {
               apiKey: cachedKey,
               // 熔断/并发按账号隔离：一个账号被封不该拖住另一个
               guard: guardFor(diagnosis.scope),
+              baseFetch: withNetwork(network),
               log: verbose() ? say : undefined,
             })
             let response
@@ -283,7 +360,8 @@ export default async function TeleAgentLoginPlugin(input = {}) {
       /** 用量只反映 portal 状态；所有结果都保留模型登录态。 */
       async usage(getAuth) {
         const auth = await getAuth()
-        const portal = safePortalAuth(keyOf(auth))
+        const scope = scopeFor(auth)
+        const portal = safePortalAuth(scope)
         if (!portal) {
           return {
             plan: undefined,
@@ -292,9 +370,10 @@ export default async function TeleAgentLoginPlugin(input = {}) {
             windows: [],
           }
         }
+        const fetchImpl = withNetwork(networkFor(scope, auth))
         const [points, center] = await Promise.all([
-          fetchPoints(portal).catch((e) => ({ ok: false, error: String(e?.message ?? e) })),
-          fetchUserCenter(portal).catch(() => ({ ok: false })),
+          fetchPoints(portal, { fetchImpl }).catch((e) => ({ ok: false, error: String(e?.message ?? e) })),
+          fetchUserCenter(portal, { fetchImpl }).catch(() => ({ ok: false })),
         ])
         if (!points.ok) {
           return { signIn: 'kept', error: points.error ?? '读取积分失败', windows: [] }
@@ -315,14 +394,16 @@ export default async function TeleAgentLoginPlugin(input = {}) {
       /** 每日签到（幂等；已领返回 done，不重复领取）。 */
       async checkin(getAuth) {
         const auth = await getAuth()
-        const portal = safePortalAuth(keyOf(auth))
+        const scope = scopeFor(auth)
+        const portal = safePortalAuth(scope)
         if (!portal) return { outcome: 'failed', message: '读不到积分凭据（门户 cookie）：用「浏览器登录」重登一次' }
+        const fetchImpl = withNetwork(networkFor(scope, auth))
         try {
-          const before = await fetchDailyStatus(portal)
+          const before = await fetchDailyStatus(portal, { fetchImpl })
           if (!before.ok) return { outcome: 'failed', message: before.error ?? '读取签到状态失败' }
           if (before.claimedToday) return { outcome: 'done', message: '今天已经签过了' }
           if (before.visible === false) return { outcome: 'inactive', message: '当前没有签到活动' }
-          const r = await claimDaily(portal)
+          const r = await claimDaily(portal, { fetchImpl })
           if (!r.ok) return { outcome: 'failed', message: r.error ?? '签到失败' }
           if (!r.claimed) return { outcome: 'failed', message: '领取接口返回成功，但复查仍显示未签到' }
           return { outcome: 'claimed', credit: Number(r.points ?? 0), message: '签到成功' }
@@ -334,19 +415,22 @@ export default async function TeleAgentLoginPlugin(input = {}) {
       /** 可选：JWT 临近过期时用它续期（服务端有 token-refresh 端点）。 */
       async refresh(getAuth) {
         const auth = await getAuth()
-        const d = diagnoseCredential(keyOf(auth))
+        const scope = scopeFor(auth)
+        const d = diagnoseCredential(scope)
         if (!d.ok) {
           const error = new Error(d.detail)
           error.signIn = 'expired'
           throw error
         }
-        const r = await refreshAccessToken({ token: d.token, deviceId: d.deviceId })
+        const fetchImpl = withNetwork(networkFor(scope, auth))
+        const r = await refreshAccessToken({ token: d.token, deviceId: d.deviceId }, { fetchImpl })
         if (!r.ok) {
           const error = new Error(r.error ?? '续期失败')
           error.signIn = 'expired'
           throw error
         }
         const saved = saveAccount({ token: r.token })
+        catalog.clear()
         return successOf(saved)
       },
     },
@@ -354,13 +438,16 @@ export default async function TeleAgentLoginPlugin(input = {}) {
     // ------------------------------------------------ 每个账号的模型清单
     provider: {
       id: PROVIDER,
-      async models(provider) {
-        const out = {}
-        for (const [id, model] of Object.entries(provider.models)) {
-          const known = MODELS.find((m) => m.id === id)
-          out[id] = known ? { ...model, rate: known.rate } : model
-        }
-        return out
+      async models(_provider, ctx = {}) {
+        const scope = scopeFor(ctx?.auth)
+        const auth = catalogAuthFor(scope)
+        if (!auth) return {}
+        const catalogResult = await catalog.get(auth, {
+          scope,
+          fetchImpl: withNetwork(networkFor(scope, ctx?.auth)),
+        })
+        if (!catalogResult.ok) return {}
+        return catalogModelsToMagpie(catalogResult.models)
       },
     },
 
@@ -385,10 +472,11 @@ export default async function TeleAgentLoginPlugin(input = {}) {
           if (!d.ok) return { ok: false, error: d.detail }
           const portal = safePortalAuth(d.scope)
           if (!portal) return { ok: false, error: '读不到积分凭据（门户 cookie）：用「浏览器登录」重登一次' }
+          const fetchImpl = withNetwork(networkFor(d.scope))
           const [points, daily, center] = await Promise.all([
-            fetchPoints(portal).catch((e) => ({ ok: false, error: String(e?.message ?? e) })),
-            fetchDailyStatus(portal).catch((e) => ({ ok: false, error: String(e?.message ?? e) })),
-            fetchUserCenter(portal).catch(() => ({ ok: false })),
+            fetchPoints(portal, { fetchImpl }).catch((e) => ({ ok: false, error: String(e?.message ?? e) })),
+            fetchDailyStatus(portal, { fetchImpl }).catch((e) => ({ ok: false, error: String(e?.message ?? e) })),
+            fetchUserCenter(portal, { fetchImpl }).catch(() => ({ ok: false })),
           ])
           if (!points.ok) return { ok: false, error: points.error ?? '读取积分失败' }
           return {
@@ -454,7 +542,7 @@ async function explainFailure(response) {
 }
 
 export const _internal = {
-  buildModels, MODELS, TELEAI_BASE_URL, TELEAI_ORIGIN, explainFailure,
+  TELEAI_BASE_URL, TELEAI_ORIGIN, explainFailure,
   modelOfBody, keyForAccount, keyOf, listAccounts, storePaths,
   startBrowserLogin, loginWithManualToken, deriveDeviceIdentity, refreshAccessToken,
 }

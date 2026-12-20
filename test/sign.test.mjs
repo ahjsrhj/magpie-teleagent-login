@@ -1,10 +1,10 @@
 /**
- * 离线测试：签名算法确定性、模型目录、思考档位。
+ * 离线测试：签名算法确定性与思考档位。
  * 红线：不发真实网络请求、不读真实凭据、不打印 token。
  */
 import { test, expect } from 'bun:test'
 import { computeSignature, buildAuthHeaders, isUpstreamHost, signedPathFrom } from '../lib/sign.mjs'
-import { MODELS, buildModels, TELEAI_BASE_URL, TELEAI_SIGNED_PATH } from '../lib/models.mjs'
+import { TELEAI_BASE_URL, TELEAI_SIGNED_PATH } from '../lib/models.mjs'
 import { normalizeEffort, normalizeUpstreamBody, reasoningOfBody } from '../lib/effort.mjs'
 
 /**
@@ -71,31 +71,6 @@ test('上游域名判定按 origin，挡掉仿冒与协议降级', () => {
 test('signedPathFrom 保留 /superCowork/sapi 前缀与查询串', () => {
   expect(signedPathFrom(TELEAI_BASE_URL + '/chat/completions')).toBe(TELEAI_SIGNED_PATH)
   expect(signedPathFrom(TELEAI_BASE_URL + '/chat/completions?a=1')).toBe(TELEAI_SIGNED_PATH + '?a=1')
-})
-
-test('模型目录：5 个模型，输出上限与看到的一致', () => {
-  expect(MODELS.map((m) => m.id)).toEqual([
-    'chat-pro', 'chat-flagship', 'chat-flash', 'chat-lite', 'chat-nano',
-  ])
-  const byId = Object.fromEntries(MODELS.map((m) => [m.id, m]))
-  expect(byId['chat-pro'].maxTokens).toBe(65_536)
-  expect(byId['chat-lite'].maxTokens).toBe(16_384)
-  expect(byId['chat-nano'].maxTokens).toBe(16_384)
-  // 只有实测支持视觉的两个模型声明 image
-  const visionIds = MODELS.filter((m) => m.vision).map((m) => m.id)
-  expect(visionIds).toEqual(['chat-pro', 'chat-flash'])
-})
-
-test('buildModels 产出 magpie 认的形状，rate 保留厂商写法', () => {
-  const models = buildModels()
-  expect(Object.keys(models)).toHaveLength(5)
-  const pro = models['chat-pro']
-  expect(pro.name).toBe('智能 · x0.6')
-  expect(pro.rate).toBe('x0.6')
-  expect(pro.limit.output).toBe(65_536)
-  expect(pro.modalities.input).toEqual(['text', 'image'])
-  expect(pro.interleaved).toEqual({ field: 'reasoning_content' })
-  expect(models['chat-nano'].modalities.input).toEqual(['text'])
 })
 
 test('思考档位：三档原样，其余就近落档或删除字段', () => {

@@ -50,8 +50,8 @@
   "magpie": {
     "name": "TeleAgent 模型（免客户端登录）",
     "summary": {
-      "en": "Unofficial TeleAgent models in magpie with built-in sign-in: browser login or manual token. No desktop client, no API key application. Ships points balance and daily check-in.",
-      "zh": "非官方接入 TeleAgent（天翼 AI 星辰超级智能体）的 5 个模型：插件自己完成登录，浏览器授权或手动粘贴 token，无需桌面客户端、无需申请 API Key。附带积分余额与每日签到。"
+      "en": "Unofficial TeleAgent models in magpie with built-in sign-in, direct/proxy network selection per account, and a model catalog loaded from the web endpoint (including DeepSeek): browser login or manual token. No desktop client, no API key application. Ships points balance and daily check-in.",
+      "zh": "非官方接入 TeleAgent（天翼 AI 星辰超级智能体）：模型目录由网页端接口动态获取（含 DeepSeek 等），添加账号时可按账号选择直连/代理；插件自己完成登录，浏览器授权或手动粘贴 token，无需桌面客户端、无需申请 API Key。附带积分余额与每日签到。"
     },
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMwMDVhY2MiLz48cGF0aCBkPSJNMjAgNDJWMjJsMjQgMjBWMjIiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGZpbGw9Im5vbmUiLz48L3N2Zz4="
   }

@@ -31,10 +31,10 @@ Windows 下 magpie 不在 PATH 里时，用完整路径（注意路径里有空�
 ✓ added github:goodtome/magpie-teleagent-login
 github:goodtome/magpie-teleagent-login (magpie-teleagent-login 0.2.1)  on
   tools  magpie-teleagent-login_points
-  teleagent (TeleAgent, 5 models)  not signed in · magpie plugin login teleagent
+  teleagent (TeleAgent)  not signed in · magpie plugin login teleagent
 ```
 
-`not signed in` 是正常的，下一步登录。
+`not signed in` 是正常的；模型目录在登录后从网页接口加载，未登录时可能显示 0 models。
 
 ---
 
@@ -51,6 +51,13 @@ magpie plugin login teleagent
 2) 手动粘贴 token（零依赖兜底）
 3) 补门户 cookie（只修积分/签到，不动聊天凭据）
 ```
+
+无论选哪一个，第一步都会先让你选择 **直连** 或 **走代理**：
+
+- 直连：绕过 Magpie 的代理，直接访问 `agent.teleai.com.cn`；代理重置连接时选这个。
+- 走代理：插件请求沿用 Magpie 的全局或供应商/账号代理；浏览器登录窗口沿用系统代理。
+
+选择会按账号保存，之后模型、积分和续期请求都按它走。
 
 选 1 之后会自动打开浏览器：
 
@@ -90,13 +97,10 @@ magpie quota                           # 看积分余额（不消耗额度）
 打开 magpie 主界面，找到你要用的 agent（Claude Code / Codex / DeepSeek Harness 等），
 在它的模型下拉里选一个 `teleagent/...` 开头的模型即可。
 
-| 模型 | 上下文 | 视觉 | 积分倍率 | 什么时候用 |
-|---|---|---|---|---|
-| `teleagent/chat-nano` | 100K | – | ×0.1 | 日常问答、改代码，最省 |
-| `teleagent/chat-flash` | 400K | ✓ | ×0.2 | 要传截图/图片，性价比高 |
-| `teleagent/chat-lite` | 100K | – | ×0.5 | 中等难度任务 |
-| `teleagent/chat-pro` | 400K | ✓ | ×0.6 | 长文档 + 图片 |
-| `teleagent/chat-flagship` | 400K | – | ×1.0 | 最难的推理/写作 |
+模型列表、显示名、上下文/输出上限、图片能力和积分倍率全部来自登录后的网页模型目录接口，
+插件不再内置静态模型。当前接口示例包含 `chat-pro`、`chat-flagship`、`chat-flash`、
+`xing4.1-preview`、`qwen4-max`、`kimi-k3.1-pro-a` 和 `deepseek-v4.1-flash-1214`；
+具体以下拉列表显示为准。
 
 免费版每天送的积分足够个人日常用，`magpie quota` 随时能看。
 
@@ -132,9 +136,9 @@ magpie plugin options github:goodtome/magpie-teleagent-login '{"apiKey":"粘贴�
 **积分显示不出来，但聊天正常**
 你之前是用选 2 手动粘的 token，只有聊天凭据没有门户 cookie。再登录一次选 1，或选 3 单独补门户 cookie。
 
-**DeepSeek Harness 里切 `teleagent/chat-nano` 报 `context compaction failed`**
-DSH 给每个模型默认留 65536 token 压缩余量，100K 窗口的模型会被挤到只剩 18080，
-换模型前的自检压缩必然失败（跟插件无关，400K 的模型不会）。修法见插件 README 的
+**DeepSeek Harness 里切 100K 窗口模型报 `context compaction failed`**
+DSH 给每个模型默认留 65536 token 压缩余量，100K 窗口的模型（例如旧目录里的 `teleagent/chat-nano`）会被挤到只剩 18080，
+换模型前的自检压缩必然失败（跟插件无关，大窗口模型不会）。修法见插件 README 的
 「DeepSeek Harness 里报 context compaction failed」一节。
 
 **`40109` 或被封禁**
