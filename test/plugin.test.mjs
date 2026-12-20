@@ -374,7 +374,7 @@ test('provider.models 完全使用接口返回的模型，包含 DeepSeek', asyn
       'chat-pro', 'deepseek-v4.1-flash-1214',
     ])
     expect(models['chat-pro'].rate).toBe('x0.6')
-    expect(models['chat-pro'].name).toBe('智能 · x0.6')
+    expect(models['chat-pro'].name).toBe('智能')
     expect(models['deepseek-v4.1-flash-1214'].rate).toBe('x0.4')
     expect(models['deepseek-v4.1-flash-1214'].modalities.input).toEqual(['text', 'image'])
   } finally {

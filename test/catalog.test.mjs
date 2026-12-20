@@ -169,7 +169,7 @@ test('catalogModelsToMagpie 只输出接口返回的模型，不注入本地静�
 
   expect(Object.keys(deepseekOnly)).toEqual(['deepseek-v4.1-flash-1214'])
   const deepseek = deepseekOnly['deepseek-v4.1-flash-1214']
-  expect(deepseek.name).toBe('DeepSeek V4.1 Flash 1214 · x0.4')
+  expect(deepseek.name).toBe('DeepSeek V4.1 Flash 1214')
   expect(deepseek.rate).toBe('x0.4')
   expect(deepseek.limit).toEqual({ context: 1_000_000, input: 1_000_000, output: 65_536 })
   expect(deepseek.modalities.input).toEqual(['text', 'image'])
